@@ -3,10 +3,13 @@ import hmac
 import json
 from datetime import date, timedelta
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.core import rag
+from app.core import llm, rag
+from app.core.search import Base
+from app.core.store import Store
 from app.whatsapp.main import PAYWALL, create_app
 
 PHONE = "5527999990000"
@@ -41,7 +44,7 @@ def whatsapp(client, text, msg_id="wamid.1", secret="meta-secret"):
 
 
 def test_search_finds_the_right_document():
-    base = rag.Base("base")
+    base = Base("base")
     assert base.search("quando aplicar calcário antes do plantio")[0][0] == "calagem.md"
     assert base.search("lagarta no cartucho do milho")[0][0] == "lagarta-do-cartucho.md"
     assert base.search("ureia em cobertura V4")[0][0] == "adubacao-milho.md"
@@ -49,11 +52,11 @@ def test_search_finds_the_right_document():
 
 
 def test_unknown_question_is_not_made_up():
-    assert rag.answer(rag.Base("base"), "qual o preço do boi gordo", PHONE) == rag.NOT_FOUND
+    assert rag.answer(Base("base"), "qual o preço do boi gordo", PHONE) == rag.NOT_FOUND
 
 
 def test_greeting_gets_a_welcome_not_a_refusal():
-    base = rag.Base("base")
+    base = Base("base")
     for hello in ("Oi", "Bom dia!", "olá, tudo bem?", "E aí"):
         assert rag.answer(base, hello, PHONE) == rag.GREETING, hello
     # cumprimento junto com pergunta continua sendo pergunta
@@ -118,14 +121,13 @@ def test_whatsapp_verification(env):
 
 
 def test_llm_failure_falls_back_to_sources(monkeypatch):
-    import httpx
     monkeypatch.delenv("DIFY_API_KEY", raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "hf_x")
 
     def boom(*a, **k):
         raise httpx.ConnectError("sem cota")
-    monkeypatch.setattr(rag.httpx, "post", boom)
-    assert "calagem.md" in rag.answer(rag.Base("base"), "quando aplicar calcário?", PHONE)
+    monkeypatch.setattr(httpx, "post", boom)
+    assert "calagem.md" in rag.answer(Base("base"), "quando aplicar calcário?", PHONE)
 
 
 def test_llm_gets_questions_without_sources_to_handle_small_talk(monkeypatch):
@@ -143,13 +145,20 @@ def test_llm_gets_questions_without_sources_to_handle_small_talk(monkeypatch):
     def fake_post(url, **kw):
         sent.update(kw["json"])
         return Resp()
-    monkeypatch.setattr(rag.httpx, "post", fake_post)
-    assert rag.answer(rag.Base("base"), "como você pode me ajudar?", PHONE) == "Eu tiro dúvidas da lavoura!"
+    monkeypatch.setattr(httpx, "post", fake_post)
+    assert rag.answer(Base("base"), "como você pode me ajudar?", PHONE) == "Eu tiro dúvidas da lavoura!"
     assert "(nenhum trecho encontrado)" in sent["messages"][1]["content"]
     assert "calagem" in sent["messages"][0]["content"]  # os assuntos da base vão no prompt
 
 
 def test_ai_answer_has_no_source_tags():
     text = "Meta de 60% [calagem.md]. Aplique antes do plantio [calagem.md]. Monitore [lagarta-do-cartucho.md]."
-    assert rag.strip_sources(text) == "Meta de 60%. Aplique antes do plantio. Monitore."
-    assert rag.strip_sources("Oi! Posso ajudar.") == "Oi! Posso ajudar."
+    assert llm.strip_sources(text) == "Meta de 60%. Aplique antes do plantio. Monitore."
+    assert llm.strip_sources("Oi! Posso ajudar.") == "Oi! Posso ajudar."
+
+
+def test_claim_is_true_only_the_first_time(tmp_path):
+    store = Store(str(tmp_path / "t.db"))
+    assert store.claim("wamid.9") is True
+    assert store.claim("wamid.9") is False
+    assert store.seen("wamid.9")

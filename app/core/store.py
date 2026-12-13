@@ -17,9 +17,10 @@ class Store:
         with self.lock:
             return self.db.execute("select 1 from events where id = ?", (event_id,)).fetchone() is not None
 
-    def mark(self, event_id):
+    def claim(self, event_id):
+        """Marca o evento e diz se é a primeira vez, num passo só: duas cópias chegando juntas, só uma passa."""
         with self.lock, self.db:
-            self.db.execute("insert or ignore into events (id) values (?)", (event_id,))
+            return self.db.execute("insert or ignore into events (id) values (?)", (event_id,)).rowcount == 1
 
     def set_status(self, phone, status, paid_until=None):
         with self.lock, self.db:

@@ -33,7 +33,7 @@ Como funciona:
 Navegador ──pergunta──▶ /chat ──▶ limite de 20 perguntas por dia por IP
                                         │
                                         ▼
-                     busca os trechos nos materiais (BM25, em base/)
+          busca os trechos nos materiais (BM25 com stemming + embeddings opcionais)
                                         │
                                         ▼
                IA grátis do Groq responde só com esses trechos
@@ -48,6 +48,12 @@ Navegador ──pergunta──▶ /chat ──▶ limite de 20 perguntas por dia
 - Pergunta fora dos materiais recebe "não encontrei" e a indicação de um agrônomo, nos dois casos.
 - O Groq funciona porque usa o mesmo formato de API da OpenAI: o código é o mesmo, só mudam as variáveis
   `OPENAI_BASE_URL`, `OPENAI_MODEL` e `OPENAI_API_KEY`.
+- **Stemming:** a busca reduz as palavras à raiz (Snowball para português), então "lagartas" acha "lagarta" e
+  "aplico" acha "aplicar".
+- **Busca híbrida (opcional):** stemming não resolve sinônimo ("adubo" não acha um texto que só fala em ureia).
+  Com `EMBED_API_KEY`, `EMBED_BASE_URL` e `EMBED_MODEL` (qualquer provedor com `/embeddings` no formato da OpenAI),
+  a busca também compara o significado e junta as duas listas por Reciprocal Rank Fusion. Sem elas, ou com a API
+  fora do ar, volta a ser só BM25.
 
 **Publicar no Vercel (grátis):**
 
@@ -66,8 +72,12 @@ qualquer lugar com Docker (porta 7860).
 
 ```
 app/
-├── core/          compartilhado pelas duas versões
-│   ├── rag.py       busca nos materiais (BM25) e resposta pelo Dify, OpenAI ou Groq
+├── core/          compartilhado pelas duas versões, sem nada de web
+│   ├── rag.py       decide a resposta: Dify, modelo (OpenAI/Groq) com os trechos, ou o próprio trecho
+│   ├── search.py    busca nos materiais: BM25 + embeddings opcionais, fundidos por RRF
+│   ├── text.py      ler os materiais, cortar em pedaços, palavras reduzidas à raiz (stemming)
+│   ├── llm.py       chamadas ao Dify e ao modelo, e as regras do prompt
+│   ├── api.py       o POST com chave que todos os serviços externos usam
 │   └── store.py     assinantes e eventos já processados (SQLite)
 ├── whatsapp/      versão de produção (pronta para implementar no cliente)
 │   └── main.py      webhooks do WhatsApp Cloud API e do Asaas, rota /ask de teste
@@ -75,7 +85,7 @@ app/
     ├── main.py      o app do WhatsApp + chat no navegador (/ e /chat), limite diário
     └── index.html   página do chat, aviso de demo e pop-up de cota grátis esgotada
 base/              materiais de exemplo (.md, .txt ou .pdf)
-tests/             test_whatsapp.py (produção) e test_web.py (demo)
+tests/             test_whatsapp.py (produção), test_web.py (demo) e test_hybrid.py (busca híbrida)
 tools/             capture_demo.py, que gera os dados do vídeo
 index.py           entrada do Vercel (versão web)
 Dockerfile         imagem Docker da versão web (porta 7860)
@@ -96,7 +106,7 @@ Cuidados que costumam ficar de fora:
 python -m venv .venv
 .venv\Scripts\activate        # Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
-pytest                        # 18 testes
+pytest                        # 26 testes
 ```
 
 Produção (WhatsApp), local, sem WhatsApp nem chaves (modo demo):

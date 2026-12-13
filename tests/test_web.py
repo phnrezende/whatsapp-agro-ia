@@ -3,7 +3,6 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.core import rag
 from app.web.main import create_app
 
 
@@ -32,7 +31,7 @@ def test_llm_failure_is_flagged_for_the_popup(client, monkeypatch):
 
     def boom(*a, **k):
         raise httpx.ConnectError("sem cota")
-    monkeypatch.setattr(rag.httpx, "post", boom)
+    monkeypatch.setattr(httpx, "post", boom)
     r = client.post("/chat", json={"question": "quando aplicar calcário?"}).json()
     assert r["fallback"] is True and "calagem.md" in r["answer"]
 
@@ -45,3 +44,5 @@ def test_bad_body_is_400_not_500(client):
     assert client.post("/chat", content="Como voc\xea".encode("latin-1"),
                        headers={"content-type": "application/json"}).status_code == 400
     assert client.post("/chat", json=["lista"]).status_code == 400
+    for not_text in (None, 123, ["x"]):  # antes viravam a pergunta "None", "123"... e gastavam o limite do dia
+        assert client.post("/chat", json={"question": not_text}).status_code == 400

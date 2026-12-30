@@ -1,142 +1,120 @@
-# Assistente agrícola no WhatsApp (demo)
+# WhatsApp assistant for farmers
 
-> **EN:** WhatsApp AI assistant for farmers: answers only from technical documents (RAG with Dify/OpenAI), refuses off-topic questions and unlocks access through paid subscriptions (Asaas webhooks). Python, FastAPI, tests. **Live demo: https://whatsapp-agro-ia.vercel.app**
+A WhatsApp assistant that answers crop questions from a set of technical documents. Access is a monthly subscription: a payment webhook turns it on and off.
 
-![Demo online: resposta sobre lagarta no milho e recusa de pergunta fora do assunto](docs/demo-web.jpg)
+**[Try the live demo](https://whatsapp-agro-ia.vercel.app)** (in Portuguese, no WhatsApp or sign-up needed)
 
-Um assistente de agronomia no WhatsApp, por assinatura mensal. Ele responde com base em materiais técnicos e libera ou bloqueia o acesso sozinho conforme o pagamento no Asaas.
+![Web demo: it answers a question about armyworm in corn, then declines to give today's soy price](docs/demo-web.jpg)
 
-**Teste online: https://whatsapp-agro-ia.vercel.app**
+> This is a demo project with no real customers. The documents in `base/` are samples written for the demo, not agronomic advice.
 
-> O projeto foi feito para rodar com o **GPT (OpenAI)** ou com um agente no **Dify**, como descrito abaixo.
-> O site acima é só uma demonstração: usa uma IA gratuita e mais fraca (Groq), sem WhatsApp e sem assinatura.
+## Why
 
-```
-Produtor ──WhatsApp──▶ /webhooks/whatsapp ──▶ assinante ativo? ──não──▶ link de pagamento
-                                                   │ sim
-                                                   ▼
-                                    Dify (agente do cliente)  ou  base local + OpenAI
-                                                   │
-                                                   ▼
-                                       resposta pelo WhatsApp
+A farmer in the field already has WhatsApp open, but a general chatbot can invent a dose or a product. This assistant searches the documents first and tells the model to use only what it finds. When the documents don't cover the question, it says so and suggests an agronomist.
 
-Asaas ──webhook──▶ /webhooks/asaas ──▶ pago: ativa por 31 dias · atraso: bloqueia · cancelou: encerra
-```
+## How it works
 
-## Versão online (demo)
-
-Em https://whatsapp-agro-ia.vercel.app tem um chat no navegador para testar sem WhatsApp nem assinatura.
-
-Como funciona:
-
-```
-Navegador ──pergunta──▶ /chat ──▶ limite de 20 perguntas por dia por IP
-                                        │
-                                        ▼
-          busca os trechos nos materiais (BM25 com stemming + embeddings opcionais)
-                                        │
-                                        ▼
-               IA grátis do Groq responde só com esses trechos
-                                        │ se a cota grátis acabar ou a IA cair
-                                        ▼
-               devolve o próprio trecho + pop-up avisando que é uma resposta padrão
+```mermaid
+flowchart TD
+    W["WhatsApp message<br>check signature, skip duplicates"] --> S{Active subscription?}
+    A["Asaas payment event<br>check token, skip duplicates"] -- "saved in SQLite" --> S
+    S -- no --> P[Send payment link]
+    S -- yes --> R["Search the documents<br>BM25 + optional embeddings"]
+    R --> L["LLM answers from the excerpts<br>if the API fails: best excerpt"]
 ```
 
-- Ao abrir a página, um aviso explica que é uma demo com IA gratuita e que a cota pode acabar por um tempo.
-- A busca e a regra de "não inventar" são as mesmas da versão do WhatsApp (`app/core/`). Só muda o modelo:
-  aqui é o `openai/gpt-oss-20b` do Groq, que é grátis; em produção, o GPT ou o agente do Dify.
-- Pergunta fora dos materiais recebe "não encontrei" e a indicação de um agrônomo, nos dois casos.
-- O Groq funciona porque usa o mesmo formato de API da OpenAI: o código é o mesmo, só mudam as variáveis
-  `OPENAI_BASE_URL`, `OPENAI_MODEL` e `OPENAI_API_KEY`.
-- **Stemming:** a busca reduz as palavras à raiz (Snowball para português), então "lagartas" acha "lagarta" e
-  "aplico" acha "aplicar".
-- **Busca híbrida (opcional):** stemming não resolve sinônimo ("adubo" não acha um texto que só fala em ureia).
-  Com `EMBED_API_KEY`, `EMBED_BASE_URL` e `EMBED_MODEL` (qualquer provedor com `/embeddings` no formato da OpenAI),
-  a busca também compara o significado e junta as duas listas por Reciprocal Rank Fusion. Sem elas, ou com a API
-  fora do ar, volta a ser só BM25.
+[Asaas](https://www.asaas.com) is a Brazilian payment platform. The model can be any API in the OpenAI format. If `DIFY_API_KEY` is set, a [Dify](https://dify.ai) agent handles both the search and the answer.
 
-**Publicar no Vercel (grátis):**
+The web demo adds a chat page on top of the same app. It uses a free model on Groq and allows 20 questions a day per IP.
 
-1. Em https://vercel.com/new importe este repositório do GitHub (não precisa mudar nada; a entrada é o `index.py`, que sobe `app/web/`).
-2. Em https://console.groq.com/keys crie uma chave (grátis, sem cartão).
-3. No projeto do Vercel, em **Settings > Environment Variables**, adicione:
-   - `OPENAI_API_KEY` = a chave `gsk_...`
-   - `OPENAI_BASE_URL` = `https://api.groq.com/openai/v1`
-   - `OPENAI_MODEL` = `openai/gpt-oss-20b`
-4. Faça um *Redeploy*. A cada push no `main`, o Vercel publica sozinho.
+## Design decisions
 
-Sem as variáveis, o chat funciona do mesmo jeito, devolvendo os trechos. O `Dockerfile` serve para hospedar em
-qualquer lugar com Docker (porta 7860).
+- **Fake webhooks are rejected.** WhatsApp requests must carry a valid HMAC-SHA256 signature of the raw body, and Asaas requests must carry the secret token. Both are compared in constant time. If a secret is not configured, nothing gets through.
+- **Each event counts once.** Meta and Asaas resend events. Event ids are stored in SQLite, and WhatsApp messages are claimed with a single `INSERT OR IGNORE`, so two copies arriving together get one reply.
+- **Failed payment events can be retried.** A payment event is marked as done only after it is processed. If something breaks halfway, the resend from Asaas is processed again.
+- **Fast webhook response.** The WhatsApp route returns right away and answers in the background, because Meta resends messages when the server is slow.
+- **Late payments don't lose days.** The 31 days start on the due date or on the payment day, whichever is later.
+- **Search made for Portuguese.** BM25 is written in plain Python with stemming, so "lagartas" finds "lagarta". Embeddings are optional and help with synonyms. The two rankings are merged with Reciprocal Rank Fusion, which uses positions because the scores are on different scales.
+- **It still works without the model.** If the model API fails, the user gets the best matching excerpt. With no word match, the answer is "not found".
 
-## O que tem aqui
+## Run it
 
-```
-app/
-├── core/          compartilhado pelas duas versões, sem nada de web
-│   ├── rag.py       decide a resposta: Dify, modelo (OpenAI/Groq) com os trechos, ou o próprio trecho
-│   ├── search.py    busca nos materiais: BM25 + embeddings opcionais, fundidos por RRF
-│   ├── text.py      ler os materiais, cortar em pedaços, palavras reduzidas à raiz (stemming)
-│   ├── llm.py       chamadas ao Dify e ao modelo, e as regras do prompt
-│   ├── api.py       o POST com chave que todos os serviços externos usam
-│   └── store.py     assinantes e eventos já processados (SQLite)
-├── whatsapp/      versão de produção (pronta para implementar no cliente)
-│   └── main.py      webhooks do WhatsApp Cloud API e do Asaas, rota /ask de teste
-└── web/           só para a demo online
-    ├── main.py      o app do WhatsApp + chat no navegador (/ e /chat), limite diário
-    └── index.html   página do chat, aviso de demo e pop-up de cota grátis esgotada
-base/              materiais de exemplo (.md, .txt ou .pdf)
-tests/             test_whatsapp.py (produção), test_web.py (demo) e test_hybrid.py (busca híbrida)
-tools/             capture_demo.py, que gera os dados do vídeo
-index.py           entrada do Vercel (versão web)
-Dockerfile         imagem Docker da versão web (porta 7860)
-```
-
-Para o cliente, só `app/core/` e `app/whatsapp/` importam. `app/web/`, `index.py` e o `Dockerfile` podem ser
-apagados sem afetar nada da produção.
-
-Cuidados que costumam ficar de fora:
-- **Resposta inventada:** se a pergunta não está nos materiais, ele diz que não sabe e indica um agrônomo.
-- **Eventos repetidos:** a Meta e o Asaas reenviam eventos, e cada um é processado uma vez só.
-- **Webhooks falsos:** o do WhatsApp só aceita mensagens com a assinatura da Meta, e o do Asaas só com o token configurado.
-- **Pagamento atrasado:** quem paga atrasado ganha 31 dias contados do dia do pagamento, sem perder dias de acesso.
-
-## Rodar
+You need Python 3 and no API keys.
 
 ```bash
+git clone https://github.com/phnrezende/whatsapp-agro-ia.git
+cd whatsapp-agro-ia
 python -m venv .venv
-.venv\Scripts\activate        # Linux/macOS: source .venv/bin/activate
+source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-pytest                        # 26 testes
 ```
 
-Produção (WhatsApp), local, sem WhatsApp nem chaves (modo demo):
+**Web chat**, then open http://localhost:8000:
 
 ```bash
-set DEMO=1 & set ASAAS_WEBHOOK_TOKEN=teste
-uvicorn app.whatsapp.main:create_app --factory --reload
+uvicorn app.web.main:create_app --factory
 ```
 
-Para a versão web, troque por `app.web.main:create_app` e abra http://localhost:8000.
-
-A rota `/ask` simula o WhatsApp com assinatura:
+**WhatsApp version.** With `DEMO=1`, the `/ask` route returns the same answer that would go to WhatsApp:
 
 ```bash
-# sem assinatura: recebe o link de pagamento
-curl -X POST localhost:8000/ask -H "content-type: application/json" -d "{\"phone\":\"5527999990000\",\"question\":\"quando aplicar calcario?\"}"
-
-# o Asaas avisa que o pagamento foi confirmado
-curl -X POST localhost:8000/webhooks/asaas -H "asaas-access-token: teste" -H "content-type: application/json" -d "{\"id\":\"evt_1\",\"event\":\"PAYMENT_CONFIRMED\",\"payment\":{\"externalReference\":\"5527999990000\",\"dueDate\":\"2026-12-01\"}}"
-
-# agora responde com base nos materiais
-curl -X POST localhost:8000/ask -H "content-type: application/json" -d "{\"phone\":\"5527999990000\",\"question\":\"quando aplicar calcario?\"}"
+DEMO=1 ASAAS_WEBHOOK_TOKEN=test uvicorn app.whatsapp.main:create_app --factory
 ```
 
-Em produção, preencha o `.env` a partir do `.env.example` e deixe `DEMO` vazio.
+On Windows PowerShell, set the variables first: `$env:DEMO="1"; $env:ASAAS_WEBHOOK_TOKEN="test"`.
 
-## Ligando nos serviços reais
+In another terminal (bash), go through the whole subscription flow:
 
-- **Asaas:** crie a assinatura com `externalReference` = telefone do produtor (com DDI e DDD). Cadastre o webhook apontando para `/webhooks/asaas`, com os eventos de cobrança e assinatura e um token de autenticação igual a `ASAAS_WEBHOOK_TOKEN`.
-- **WhatsApp:** no Meta for Developers, aponte o webhook para `/webhooks/whatsapp`, usando `WHATSAPP_VERIFY_TOKEN` na verificação, e assine o campo `messages`.
-- **Dify:** com `DIFY_API_KEY`, as respostas vêm do app do Dify, e a base de conhecimento fica lá. Sem ela, usa a pasta `base/` com a OpenAI.
+```bash
+# 1. No subscription: returns the payment link message
+curl -X POST localhost:8000/ask -H "content-type: application/json" \
+  -d '{"phone": "5511900000000", "question": "quando aplicar calcario?"}'
 
-Os textos de `base/` são exemplos escritos para a demo, não recomendações técnicas.
+# 2. Asaas confirms the payment
+curl -X POST localhost:8000/webhooks/asaas -H "asaas-access-token: test" -H "content-type: application/json" \
+  -d '{"id": "evt_1", "event": "PAYMENT_CONFIRMED", "payment": {"externalReference": "5511900000000"}}'
+
+# 3. Same question as step 1: now it answers from the documents
+curl -X POST localhost:8000/ask -H "content-type: application/json" \
+  -d '{"phone": "5511900000000", "question": "quando aplicar calcario?"}'
+```
+
+## Tests
+
+```bash
+pytest
+```
+
+26 tests cover signatures and tokens, duplicate events, the payment cycle, search, model failures and the web chat limit. They run offline, with external services replaced by fakes.
+
+## Connect the real services
+
+Copy the names from [`.env.example`](.env.example) into your host's environment variables and leave `DEMO` empty.
+
+- **WhatsApp Cloud API:** point the webhook to `/webhooks/whatsapp`, verify it with `WHATSAPP_VERIFY_TOKEN` and subscribe to `messages`.
+- **Asaas:** create each subscription with `externalReference` set to the farmer's phone, with country and area code. Point the webhook to `/webhooks/asaas` with the same token as `ASAAS_WEBHOOK_TOKEN`.
+- **Model:** set `OPENAI_API_KEY`. For another provider, such as Groq, also set `OPENAI_BASE_URL` and `OPENAI_MODEL`.
+- **Your documents:** put `.md`, `.txt` or `.pdf` files in `base/`.
+
+## Project layout
+
+```
+app/core/       search, model calls and SQLite storage, with no web code
+app/whatsapp/   WhatsApp and Asaas webhooks
+app/web/        browser chat for the demo
+base/           sample documents
+tests/          pytest suite
+```
+
+## Limitations
+
+- "Use only the excerpts" is an instruction to the model, not a guarantee. A real service would need to review its answers.
+- Without a model, one shared word is enough to return an excerpt. Asking for today's soy price brings back a text about liming that mentions soy.
+- Each message is answered on its own. The assistant does not remember the conversation.
+- WhatsApp replies run in the same process, so a crash can lose a reply. A job queue would fix that.
+- SQLite fits a single server. More than one would need a shared database.
+- It only understands text messages, not audio or photos.
+
+## License
+
+[MIT](LICENSE)
